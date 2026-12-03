@@ -172,6 +172,9 @@ struct EmbeddingState : State {
 };
 
 struct DecoderState : State {
+  bool CanCaptureDecode() const {
+    return params_->use_graph_capture && (!indexer_cache_ || !indexer_cache_->UsesHostSequenceLength());
+  }
   DecoderState(const MultiModalLanguageModel& model, DeviceSpan<int32_t> sequence_lengths,
                const GeneratorParams& params);
   DecoderState(const DecoderState&) = delete;
@@ -223,6 +226,9 @@ struct DecoderState : State {
 };
 
 struct MultiModalPipelineState : State {
+  Logits* GetCompactSamplingLogits() override {
+    return audio_output_ || is_prompt_ || decoder_state_->CanCaptureDecode() ? nullptr : &decoder_state_->logits_;
+  }
   MultiModalPipelineState(const MultiModalLanguageModel& model, DeviceSpan<int32_t> sequence_lengths,
                           const GeneratorParams& params);
   MultiModalPipelineState(const MultiModalPipelineState&) = delete;

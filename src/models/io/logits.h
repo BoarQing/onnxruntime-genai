@@ -7,6 +7,14 @@ namespace Generators {
 struct Logits {
   Logits(State& state);
 
+  bool BeginCompact();
+  int32_t SelectCompact(int k, float top_p, float temperature, std::mt19937& rng);
+  void EndCompact() { selecting_compact_ = false; }
+  bool selecting_compact_{};
+  std::unique_ptr<Tensor> compact_raw_;
+  std::unique_ptr<Tensor> compact_workspace_;
+  size_t compact_workspace_size_{};
+
   // Register input_ids as ORT session input.
   void Add();
   // For first iteration, find last token of each beam and store it in output_last_tokens_.

@@ -38,7 +38,9 @@ inline bool SessionCanAccess(const DeviceInterface& session_device, const Device
   return buffer_device.IsHostAccessible() || buffer_device.GetType() == session_device.GetType();
 }
 
+struct Logits;
 struct State {
+  virtual Logits* GetCompactSamplingLogits() { return nullptr; }
   // `session_device` is the device the ORT session this state drives runs on. Null means the
   // model's own device, which is the case for every state that drives the decoder session.
   State(const GeneratorParams& params, const Model& model_, DeviceInterface* session_device = nullptr);

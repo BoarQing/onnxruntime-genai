@@ -917,6 +917,14 @@ void Generator::ComputeLogits(DeviceSpan<int32_t> next_tokens) {
 }
 
 void Generator::SetRuntimeOption(const char* key, const char* value) {
+#ifdef OGA_AMDGPU_COMPACT_SAMPLING
+  if (key && std::strcmp(key, "amdgpu_compact_sampling") == 0) {
+    if (!value || (std::strcmp(value, "1") && std::strcmp(value, "0")))
+      throw std::invalid_argument("amdgpu_compact_sampling expects 0 or 1");
+    amdgpu_compact_sampling_ = value[0] == '1';
+    return;
+  }
+#endif
   // Nemotron speech models support per-generator "lang_id" override so that
   // a single loaded model can serve generators in different languages.
   if (ModelType::IsRNNT(model_->config_->model.type) && key != nullptr && std::strcmp(key, "lang_id") == 0) {

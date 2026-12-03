@@ -203,6 +203,7 @@ struct Generator : LeakChecked<Generator> {
                               kTopKTopP };
   SamplingMethod sampling_method_{SamplingMethod::kGreedy};
   std::mt19937 rng_;
+  bool amdgpu_compact_sampling_{};
   void InitializeSamplingMethod(const GeneratorParams& params);
   void InitializePhi3RopeThreshold(const GeneratorParams& params);
 

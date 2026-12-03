@@ -6,6 +6,12 @@
 #include "models/model.h"
 #include "models/io/logits.h"
 #include "ep/openvino/interface.h"
+#include "sampling_distribution.h"
+#ifdef OGA_AMDGPU_COMPACT_SAMPLING
+extern "C" __declspec(dllimport) bool OgaCompactSupported();
+extern "C" __declspec(dllimport) size_t OgaCompactScratch(int64_t vocab, int k);
+extern "C" __declspec(dllimport) int OgaCompactPick(const void*, int64_t, int, float, float, double, void*, size_t, int32_t*);
+#endif
 
 namespace Generators {
 
@@ -30,7 +36,60 @@ Logits::Logits(State& state)
   }
 }
 
+#ifdef OGA_AMDGPU_COMPACT_SAMPLING
+bool Logits::BeginCompact() {
+  if (model_.p_device_->GetType() != DeviceType::AMDGPU || shape_[0] != 1 ||
+      type_ != Ort::TypeToTensorType<Ort::Float16_t>)
+    return false;
+  if (!compact_raw_) {
+    // AMDGPU can also select non-HIP backends with opaque device buffers.
+    const auto& providers = model_.config_->model.decoder.session_options.provider_options;
+    const bool hip_profile = std::any_of(providers.begin(), providers.end(), [](const auto& provider) {
+      return provider.name == "AMDGPU" &&
+             std::any_of(provider.options.begin(), provider.options.end(), [](const auto& kv) {
+               return kv.first == "profile" && kv.second == "hip";
+             });
+    });
+    if (!hip_profile || !OgaCompactSupported()) return false;
+    compact_raw_ = std::make_unique<Tensor>(model_.p_device_, type_);
+    compact_raw_->CreateTensor(std::array<int64_t,3>{1,1,shape_[2]});
+  }
+  selecting_compact_ = true;
+  return true;
+}
+
+int32_t Logits::SelectCompact(int k, float top_p, float temperature, std::mt19937& rng) {
+  const size_t bytes = OgaCompactScratch(shape_[2],k);
+  if (bytes > compact_workspace_size_) {
+    compact_workspace_ = std::make_unique<Tensor>(model_.p_device_, Ort::TypeToTensorType<uint8_t>);
+    compact_workspace_->CreateTensor(std::array<int64_t,1>{static_cast<int64_t>(bytes)});
+    compact_workspace_size_ = bytes;
+  }
+  int32_t token;
+  auto trial_rng = rng;
+  double draw = k == 1 ? 0.0 : std::generate_canonical<double,53>(trial_rng);
+  if (OgaCompactPick(compact_raw_->GetOrtTensor()->GetTensorMutableRawData(), shape_[2], k,
+                     top_p, temperature, draw, compact_workspace_->GetOrtTensor()->GetTensorMutableRawData(),
+                     compact_workspace_size_, &token) != 0)
+    throw std::runtime_error("AMDGPU compact token selection failed");
+  if (token < 0) {
+    // Preserve the CPU sampler's tied cutoff membership.
+    auto values = compact_raw_->GetDeviceSpan<uint16_t>();
+    auto cpu = values.CopyDeviceToCpu();
+    std::vector<float> scores(cpu.size());
+    ConvertFloat16ToFloat32(cpu.data(),scores.data(),scores.size());
+    SampledCategorical dist;
+    ComputeSampledCategorical(scores,k,top_p,temperature,dist);
+    return SampleCategoricalToken(dist.indices,dist.probs,rng);
+  }
+  rng = trial_rng;
+  return token;
+}
+#endif
+
 DeviceSpan<float> Logits::Get() {
+  if (selecting_compact_) return {};
+
   size_t element_count = shape_[0] * shape_[1] * shape_[2];
 
   // The model's output logits are {batch_size*num_beams, input_seq_len, vocab_size}
@@ -82,6 +141,12 @@ DeviceSpan<float> Logits::Get() {
 }
 
 void Logits::Update(const DeviceSpan<int32_t>& next_tokens, size_t new_kv_length) {
+  if (selecting_compact_) {
+    if (new_kv_length != 1) throw std::logic_error("compact selection requires single-token decode");
+    state_.outputs_[output_index_] = compact_raw_->GetOrtTensor();
+    return;
+  }
+  if (compact_raw_) state_.outputs_[output_index_] = output_raw_->GetOrtTensor();
   if (trimmed_prefill_logits_) {
     new_kv_length = 1;
   }

@@ -127,6 +127,10 @@ else()
   # Bring in the object library's compiled objects and usage requirements without re-exporting
   # GenAI's private dependencies to DLL consumers.
   target_link_libraries(onnxruntime-genai PRIVATE onnxruntime-genai-obj)
+  if(OGA_AMDGPU_COMPACT_LIBRARY AND WIN32)
+    target_compile_definitions(onnxruntime-genai-obj PRIVATE OGA_AMDGPU_COMPACT_SAMPLING)
+    target_link_libraries(onnxruntime-genai PRIVATE "${OGA_AMDGPU_COMPACT_LIBRARY}")
+  endif()
 endif()
 
 # Keep bundled dependencies (including curl) and C++ internals private so a

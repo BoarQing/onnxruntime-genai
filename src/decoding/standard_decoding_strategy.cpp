@@ -5,6 +5,9 @@
 #include "generator/generators.h"
 #include "logging.h"
 #include "search.h"
+#include "models/model.h"
+#include "models/io/logits.h"
+#include <cmath>
 #include "constrained_logits_processor.h"
 
 namespace Generators {
@@ -15,6 +18,26 @@ void RunStandardDecodingStep(Generator& g) {
         "GenerateNextToken called with no prior state. Please call AppendTokens, SetLogits, or "
         "SetInputs before calling GenerateNextToken.");
 
+#ifdef OGA_AMDGPU_COMPACT_SAMPLING
+  const auto& policy = g.search_->params_->search;
+  if (g.amdgpu_compact_sampling_ && !g.computed_logits_ && !g.guidance_logits_processor_ &&
+      g.sampling_method_ != Generator::SamplingMethod::kTopP &&
+      !g_log.enabled && g.last_action_ == Generator::Action::generated &&
+      policy.batch_size == 1 && policy.num_beams == 1 && policy.repetition_penalty == 1.0f &&
+      policy.no_repeat_ngram_size == 0 && g.search_->GetSequenceLength() >= policy.min_length) {
+    const int k = g.sampling_method_ == Generator::SamplingMethod::kGreedy ? 1 : policy.top_k;
+    auto* logits = g.state_->GetCompactSamplingLogits();
+    const bool supported_temperature = k == 1 || (policy.temperature > 0 && std::isfinite(policy.temperature));
+    if (k >= 1 && k < 32 && k < g.model_->config_->model.vocab_size && supported_temperature &&
+        std::isfinite(policy.top_p) && logits && logits->BeginCompact()) {
+      struct Reset { Logits& logits; ~Reset() { logits.EndCompact(); } } reset{*logits};
+      auto token = g.search_->GetNextTokens();
+      g.state_->Run(g.search_->GetSequenceLength(), token, g.search_->GetNextIndices());
+      g.search_->CommitToken(logits->SelectCompact(k,policy.top_p,policy.temperature,g.rng_));
+      return;
+    }
+  }
+#endif
   if (!g.computed_logits_) {
     auto next_tokens = g.search_->GetNextTokens();
     if (g.last_action_ == Generator::Action::rewound)
